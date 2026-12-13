@@ -731,6 +731,38 @@ if {[lsearch -exact $options "dbgram"] >= 0} {
     lappend defines "ENABLE_INT_ROM_RAM_TEST"
 }
 
+# PC link via the FPGA's JTAG port (nano20k only, JTAG pins stay dedicated):
+#   jtaghid  - HID input only (misc/jtag_hid.v)
+#   jtagmcu  - the PC acts as the complete FPGA Companion (misc/jtag_mcu.v)
+# See jtag-remote/docs/PLAN.md.
+set jtag_hid 0
+set jtag_mcu 0
+foreach {opt def} {jtaghid ENABLE_JTAG_HID jtagmcu ENABLE_JTAG_MCU} {
+    if {[lsearch -exact $options $opt] < 0} continue
+    set options [lsearch -inline -all -not -exact $options $opt]
+    if {$dev ne "nano20k"} {
+	puts "ERROR option $opt is only supported on nano20k"
+	exit -1
+    }
+    if {$jtag_hid || $jtag_mcu} {
+	puts "ERROR options jtaghid and jtagmcu exclude each other"
+	exit -1
+    }
+    puts "Building with JTAG bridge ($opt)"
+    if {$opt eq "jtaghid"} { set jtag_hid 1 } else { set jtag_mcu 1 }
+    append board "_$opt"
+    lappend defines $def
+    lappend sdc tang/nano20k/${opt}.sdc
+
+    # The nano20k AGA core is at 99 % logic and fails placement with the bridge
+    # (102 LUTs unplaced). Make room by dropping features that need extra hardware
+    # this setup doesn't have anyway: drive sounds (buzzer add-on) and the AT modem
+    # (networking via the Companion). Frees about 300 LUT equivalents.
+    foreach d {ENABLE_DRIVE_SOUNDS HQ_DRIVE_SOUNDS ENABLE_AT_MODEM} {
+	set defines [lsearch -inline -all -not -exact $defines $d]
+    }
+}
+
 # set the core name to include the variant built
 set_option_int -output_base_name nanomig_${board}
 
@@ -1036,6 +1068,12 @@ if {[lsearch -exact $defines "NO_WS2812"] < 0} {
 add_file_v misc/mcu_spi.v
 add_file_v misc/sysctrl.v
 add_file_v misc/hid.v
+if {$jtag_hid} {
+    add_file_v misc/jtag_hid.v
+}
+if {$jtag_mcu} {
+    add_file_v misc/jtag_mcu.v
+}
 add_file_v misc/osd_u8g2.v
 add_file_v misc/sd_card.v
 add_file_v misc/sd_rw.v

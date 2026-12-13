@@ -19,6 +19,14 @@
 // - combine shared HDMI and PA audio scaling and clock into one
 // - move pmod handling into seperate file
 
+// both JTAG bridges use the FPGA's JTAG pads
+`ifdef ENABLE_JTAG_HID
+ `define HAS_JTAG_PADS
+`endif
+`ifdef ENABLE_JTAG_MCU
+ `define HAS_JTAG_PADS
+`endif
+
 module top(
   input								 clk,
 
@@ -96,7 +104,16 @@ module top(
   output							 midi_out,
 `endif
 
-`ifdef ENABLE_DRIVE_SOUNDS	   
+`ifdef ENABLE_DRIVE_SOUNDS
+ `define HAS_BUZZER_PORT
+`elsif HAS_JTAG_PADS
+ // jtaghid/jtagmcu builds drop the drive sounds for space but keep the pin (silent),
+ // because the shared nanomig_hdmi.cst places it
+ `ifdef ENABLE_HDMI
+  `define HAS_BUZZER_PORT
+ `endif
+`endif
+`ifdef HAS_BUZZER_PORT
   // BUZZER
   output							 buzzer,
 `endif
@@ -158,6 +175,15 @@ module top(
   output							 spi_dir,
   input								 spi_dat,
   output							 spi_irqn,
+`endif
+
+`ifdef HAS_JTAG_PADS
+  // FPGA JTAG pads, used by jtag_hid / jtag_mcu to talk to the PC via the USB-JTAG
+  // debugger. Gowin places these on the dedicated TCK/TMS/TDI/TDO pins.
+  input								 tck_pad_i,
+  input								 tms_pad_i,
+  input								 tdi_pad_i,
+  output							 tdo_pad_o,
 `endif
 		   
   // SD card slot
@@ -463,6 +489,53 @@ wire [7:0] hid_data_out;
 wire [7:0] osd_data_out = 8'h55;  // OSD actually has no data output
 wire [7:0] sdc_data_out;
 
+`ifdef ENABLE_JTAG_MCU
+// The PC acts as FPGA Companion via JTAG (user IR 0x42). Its byte stream is merged with
+// the SPI one: on the Tang Nano 20K connected to a PC the BL616 is a USB-JTAG debugger
+// and the SPI stays idle. See misc/jtag_mcu.v.
+wire       spi_sys_strobe, spi_hid_strobe, spi_osd_strobe, spi_sdc_strobe, spi_start;
+wire [7:0] spi_data_out;
+wire       jm_sel, jm_sys_strobe, jm_hid_strobe, jm_osd_strobe, jm_sdc_strobe, jm_start;
+wire [7:0] jm_dout;
+
+jtag_mcu jtag_mcu (
+     .clk(clk_28m),
+     .reset(rst_28m),
+     .tck_pad_i(tck_pad_i),
+     .tms_pad_i(tms_pad_i),
+     .tdi_pad_i(tdi_pad_i),
+     .tdo_pad_o(tdo_pad_o),
+     .int_n(spi_io_intn),
+     .sel(jm_sel),
+     .sys_strobe(jm_sys_strobe),
+     .hid_strobe(jm_hid_strobe),
+     .osd_strobe(jm_osd_strobe),
+     .sdc_strobe(jm_sdc_strobe),
+     .start(jm_start),
+     .dout(jm_dout),
+     .sys_din(sys_data_out),
+     .hid_din(hid_data_out),
+     .osd_din(osd_data_out),
+     .sdc_din(sdc_data_out)
+);
+
+assign mcu_sys_strobe = spi_sys_strobe | jm_sys_strobe;
+assign mcu_hid_strobe = spi_hid_strobe | jm_hid_strobe;
+assign mcu_osd_strobe = spi_osd_strobe | jm_osd_strobe;
+assign mcu_sdc_strobe = spi_sdc_strobe | jm_sdc_strobe;
+assign mcu_start      = jm_sel ? jm_start : spi_start;
+assign mcu_data_out   = jm_sel ? jm_dout  : spi_data_out;
+`else
+wire       spi_sys_strobe, spi_hid_strobe, spi_osd_strobe, spi_sdc_strobe, spi_start;
+wire [7:0] spi_data_out;
+assign mcu_sys_strobe = spi_sys_strobe;
+assign mcu_hid_strobe = spi_hid_strobe;
+assign mcu_osd_strobe = spi_osd_strobe;
+assign mcu_sdc_strobe = spi_sdc_strobe;
+assign mcu_start      = spi_start;
+assign mcu_data_out   = spi_data_out;
+`endif
+
 mcu_spi mcu (
 	 .clk(clk_28m),
 	 .reset(rst_28m),
@@ -474,12 +547,12 @@ mcu_spi mcu (
      .spi_io_dout( spi_io_dout ),
 
 	 // byte wide data in/out to the submodules
-     .mcu_sys_strobe(mcu_sys_strobe),
-     .mcu_hid_strobe(mcu_hid_strobe),
-     .mcu_osd_strobe(mcu_osd_strobe),
-     .mcu_sdc_strobe(mcu_sdc_strobe),
-     .mcu_start(mcu_start),
-     .mcu_dout(mcu_data_out),
+     .mcu_sys_strobe(spi_sys_strobe),
+     .mcu_hid_strobe(spi_hid_strobe),
+     .mcu_osd_strobe(spi_osd_strobe),
+     .mcu_sdc_strobe(spi_sdc_strobe),
+     .mcu_start(spi_start),
+     .mcu_dout(spi_data_out),
      .mcu_sys_din(sys_data_out),
      .mcu_hid_din(hid_data_out),
      .mcu_osd_din(osd_data_out),
@@ -678,14 +751,43 @@ wire       kbd_reset;      // keyboard reset (Ctrl+LAmiga+RAmiga)
 
 wire keyboard_ack;
 
+`ifdef ENABLE_JTAG_HID
+// HID messages from the PC via JTAG (user IR 0x42), replayed into hid.v while
+// the Companion SPI is idle. See misc/jtag_hid.v.
+wire       jh_active, jh_strobe, jh_start;
+wire [7:0] jh_data;
+
+jtag_hid jtag_hid (
+        .clk(clk_28m),
+        .reset(rst_28m),
+        .tck_pad_i(tck_pad_i),
+        .tms_pad_i(tms_pad_i),
+        .tdi_pad_i(tdi_pad_i),
+        .tdo_pad_o(tdo_pad_o),
+        .spi_io_ss(spi_io_ss),
+        .active(jh_active),
+        .strobe(jh_strobe),
+        .start(jh_start),
+        .data(jh_data)
+);
+
+wire       hid_in_strobe = jh_active ? jh_strobe : mcu_hid_strobe;
+wire       hid_in_start  = jh_active ? jh_start  : mcu_start;
+wire [7:0] hid_in_data   = jh_active ? jh_data   : mcu_data_out;
+`else
+wire       hid_in_strobe = mcu_hid_strobe;
+wire       hid_in_start  = mcu_start;
+wire [7:0] hid_in_data   = mcu_data_out;
+`endif
+
 hid hid (
         .clk(clk_28m),
         .reset(rst_28m),
 
          // interface to receive user data from MCU (mouse, kbd, ...)
-        .data_in_strobe(mcu_hid_strobe),
-        .data_in_start(mcu_start),
-        .data_in(mcu_data_out),
+        .data_in_strobe(hid_in_strobe),
+        .data_in_start(hid_in_start),
+        .data_in(hid_in_data),
         .data_out(hid_data_out),
 
         // input local db9 port events to be sent to MCU. Changes also trigger
@@ -1553,6 +1655,12 @@ drive_sounds_min drive_sounds_inst (
 );
 `endif // HQ_DRIVE_SOUNDS
 `endif //  `ifdef ENABLE_DRIVE_SOUNDS
+
+`ifndef ENABLE_DRIVE_SOUNDS
+`ifdef HAS_BUZZER_PORT
+assign buzzer = 1'b0;
+`endif
+`endif
 `else // !`ifdef ENABLE_HDMI
 `ifdef ENABLE_DRIVE_SOUNDS	   
    $error("Drive sounds are not supported without HDMI");
