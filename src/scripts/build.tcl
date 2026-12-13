@@ -734,7 +734,7 @@ if {[lsearch -exact $options "dbgram"] >= 0} {
 # PC link via the FPGA's JTAG port (nano20k only, JTAG pins stay dedicated):
 #   jtaghid  - HID input only (misc/jtag_hid.v)
 #   jtagmcu  - the PC acts as the complete FPGA Companion (misc/jtag_mcu.v)
-# See jtag-remote/docs/PLAN.md.
+# See github.com/DaPheles/nanomig-jtag-remote (docs/PLAN.md).
 set jtag_hid 0
 set jtag_mcu 0
 foreach {opt def} {jtaghid ENABLE_JTAG_HID jtagmcu ENABLE_JTAG_MCU} {

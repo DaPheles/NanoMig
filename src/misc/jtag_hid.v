@@ -20,7 +20,7 @@
 
     Frames without magic (e.g. pure status polls with all zeros) are ignored.
 
-    Measured GW_JTAG behaviour on the GW2AR-18 (see jtag-remote/docs/PLAN.md):
+    Measured GW_JTAG behaviour on the GW2AR-18 (see github.com/DaPheles/nanomig-jtag-remote, docs/PLAN.md):
       - shift_dr_capture_dr_o is high in Shift-DR only (no capture pulse)
       - TDO is registered inside the primitive, so tdo_er1_i is driven combinationally
       - TDI from the BL616 debugger must be sampled on the falling TCK edge (see below)
